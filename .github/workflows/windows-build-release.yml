@@ -8,7 +8,9 @@ inputs:
     required: false
     type: string
 release:
-types: [published, prereleased]
+types:
+  - published
+  - prereleased
 
 permissions:
 contents: write
@@ -28,7 +30,7 @@ steps:
       Get-Command cmake, ninja, cl -ErrorAction SilentlyContinue
       Write-Host "Inspect ci-windows.yml for exact Sunshine build flags before enabling full build."
 
-  - name: Upload placeholder check (replace with real build output)
+  - name: Upload placeholder check
     uses: actions/upload-artifact@v4
     with:
       name: sunshine-windows-check
