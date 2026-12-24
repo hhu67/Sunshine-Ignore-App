@@ -11,13 +11,22 @@
 #include <type_traits>
 #include <utility>
 
+// lib includes
+#include <boost/algorithm/string/split.hpp>
+#include <boost/algorithm/string/trim.hpp>
+
 // platform includes
-#include <Audioclient.h>
+#include <audioclient.h>
+#if __has_include(<audioclientactivationparams.h>)
+  #include <audioclientactivationparams.h>
+#endif
 #include <avrt.h>
 #include <mmdeviceapi.h>
 #include <newdev.h>
 #include <roapi.h>
 #include <synchapi.h>
+#include <tlhelp32.h>
+#include <winrt/base.h>
 
 // local includes
 #include "src/config.h"
@@ -275,6 +284,119 @@ namespace platf::audio {
    * @brief Windows HANDLE wrapper closed with `CloseHandle`.
    */
   using handle_t = util::safe_ptr_v2<void, BOOL, &CloseHandle>;
+
+  /**
+   * @brief Extract unique executable basenames in configured priority order.
+   * @param list Executable names or paths separated by commas or semicolons.
+   * @return Nonempty names, retaining the spelling of the first occurrence.
+   */
+  std::vector<std::wstring> audio_exclude_names(const std::wstring &list) {
+    std::vector<std::wstring> entries, names;
+    boost::split(entries, list, boost::is_any_of(L",;"));
+    for (auto &entry : entries) {
+      entry.erase(0, entry.find_last_of(L"/\\") + 1);
+      boost::trim(entry);
+      if (!entry.empty() && std::none_of(names.begin(), names.end(), [&](const auto &name) {
+            return _wcsicmp(name.c_str(), entry.c_str()) == 0;
+          })) {
+        names.emplace_back(std::move(entry));
+      }
+    }
+    return names;
+  }
+
+  /**
+   * @brief Search a single process snapshot for the highest-priority running executable.
+   * @param names Normalized basenames in priority order.
+   * @return The selected PID and executable name, or no match.
+   */
+  std::optional<std::pair<DWORD, std::wstring>> find_audio_process(const std::vector<std::wstring> &names) {
+    auto raw = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (raw == INVALID_HANDLE_VALUE) {
+      return std::nullopt;
+    }
+    handle_t snapshot {raw};
+    auto best = names.end();
+    DWORD pid = 0;
+    PROCESSENTRY32W entry {};
+    entry.dwSize = sizeof(entry);
+    if (Process32FirstW(snapshot.get(), &entry)) {
+      do {
+        auto match = std::find_if(names.begin(), best, [&](const auto &name) {
+          return _wcsicmp(entry.szExeFile, name.c_str()) == 0;
+        });
+        if (match != best) {
+          best = match;
+          pid = entry.th32ProcessID;
+          if (best == names.begin()) {
+            break;
+          }
+        }
+      } while (Process32NextW(snapshot.get(), &entry));
+    }
+    if (best == names.end()) {
+      return std::nullopt;
+    }
+    return std::pair {pid, *best};
+  }
+
+  /**
+   * @brief Agile completion handler that wakes the capture thread after WASAPI activation.
+   */
+  struct activation_handler_t: winrt::implements<activation_handler_t, IActivateAudioInterfaceCompletionHandler> {
+    handle_t event {CreateEventW(nullptr, FALSE, FALSE, nullptr)};  ///< Owned until both caller and WASAPI release the handler.
+
+    /**
+     * @brief Signal that the caller may retrieve the operation result.
+     * @return Status of signaling the event.
+     */
+    HRESULT STDMETHODCALLTYPE ActivateCompleted(IActivateAudioInterfaceAsyncOperation *) noexcept override {
+      return SetEvent(event.get()) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+    }
+  };
+
+  /**
+   * @brief Activate system-wide loopback excluding one process tree.
+   * @param pid Root of the tree to exclude.
+   * @param client Receives the activated client on success.
+   * @return WASAPI activation or synchronization status.
+   */
+  HRESULT activate_process_loopback(DWORD pid, audio_client_t &client) {
+#ifdef VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK
+    constexpr auto path = VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK;
+    AUDIOCLIENT_ACTIVATION_PARAMS params {};
+    params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
+    params.ProcessLoopbackParams = {pid, PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE};
+#else
+    // Older SDKs and MinGW headers omit audioclientactivationparams.h. Use its VT_BLOB wire layout.
+    constexpr auto path = L"VAD\\Process_Loopback";
+    DWORD params[] = {1, pid, 1};  // Process loopback, target PID, exclude target tree.
+#endif
+    PROPVARIANT blob {};
+    blob.vt = VT_BLOB;
+    blob.blob.cbSize = sizeof(params);
+    blob.blob.pBlobData = reinterpret_cast<BYTE *>(&params);
+    auto handler = winrt::make_self<activation_handler_t>();
+    if (!handler->event) {
+      return HRESULT_FROM_WIN32(ERROR_OUTOFMEMORY);
+    }
+    winrt::com_ptr<IActivateAudioInterfaceAsyncOperation> operation;
+    auto hr = ActivateAudioInterfaceAsync(path, IID_IAudioClient, &blob, handler.get(), operation.put());
+    if (FAILED(hr)) {
+      return hr;
+    }
+    if (WaitForSingleObject(handler->event.get(), INFINITE) != WAIT_OBJECT_0) {
+      return HRESULT_FROM_WIN32(GetLastError());
+    }
+    HRESULT result;
+    winrt::com_ptr<IUnknown> activated;
+    hr = operation->GetActivateResult(&result, activated.put());
+    if (FAILED(hr) || FAILED(result)) {
+      return FAILED(hr) ? hr : result;
+    }
+    return activated ? activated->QueryInterface(IID_IAudioClient, reinterpret_cast<void **>(&client)) : E_POINTER;
+  }
+
   /**
    * @brief COM pointer to the Windows policy configuration interface.
    */
@@ -357,6 +479,33 @@ namespace platf::audio {
    */
   audio_client_t make_audio_client(device_t &device, const format_t &format) {
     audio_client_t audio_client;
+    WAVEFORMATEXTENSIBLE capture_waveformat =
+      create_waveformat(sample_format_e::f32, format.channel_count, format.capture_waveformat_channel_mask);
+    auto initialize = [&]() {
+      return audio_client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 0, 0, &capture_waveformat.Format, nullptr);
+    };
+
+    auto names = audio_exclude_names(utf_utils::from_utf8(config::audio.audio_exclude_exe));
+    if (names.empty()) {
+      BOOST_LOG(warning) << "audio_exclude_exe is empty; capturing the selected audio endpoint";
+    } else if (auto match = find_audio_process(names)) {
+      auto pid = match->first;
+      auto exe = utf_utils::to_utf8(match->second);
+      auto hr = activate_process_loopback(pid, audio_client);
+      if (SUCCEEDED(hr)) {
+        // A process-loopback client has no endpoint mix format to query.
+        hr = initialize();
+      }
+      if (SUCCEEDED(hr)) {
+        BOOST_LOG(info) << "Capturing all audio endpoints except [" << exe << "] process tree (PID " << pid << ')';
+        return audio_client;
+      }
+      audio_client.reset();
+      BOOST_LOG(warning) << "Couldn't exclude [" << exe << "]: [0x" << util::hex(hr).to_string_view() << "]; capturing the selected endpoint";
+    } else {
+      BOOST_LOG(warning) << "No running application matched [" << config::audio.audio_exclude_exe << "]; capturing the selected audio endpoint";
+    }
+
     auto status = device->Activate(
       IID_IAudioClient,
       CLSCTX_ALL,
@@ -369,9 +518,6 @@ namespace platf::audio {
 
       return nullptr;
     }
-
-    WAVEFORMATEXTENSIBLE capture_waveformat =
-      create_waveformat(sample_format_e::f32, format.channel_count, format.capture_waveformat_channel_mask);
 
     {
       wave_format_t mixer_waveformat;
@@ -392,15 +538,7 @@ namespace platf::audio {
                       << ((mixer_waveformat->nSamplesPerSec != 48000) ? "will be resampled to 48000 by Windows"sv : "no resampling needed"sv);
     }
 
-    status = audio_client->Initialize(
-      AUDCLNT_SHAREMODE_SHARED,
-      AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK |
-        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,  // Enable automatic resampling to 48 KHz
-      0,
-      0,
-      (LPWAVEFORMATEX) &capture_waveformat,
-      nullptr
-    );
+    status = initialize();
 
     if (status) {
       BOOST_LOG(error) << "Couldn't initialize audio client for ["sv << format.name << "]: [0x"sv << util::hex(status).to_string_view() << ']';
@@ -666,8 +804,9 @@ namespace platf::audio {
       }
 
       REFERENCE_TIME default_latency;
-      audio_client->GetDevicePeriod(&default_latency, nullptr);
-      default_latency_ms = default_latency / 1000;
+      default_latency_ms = SUCCEEDED(audio_client->GetDevicePeriod(&default_latency, nullptr)) ?
+                             default_latency / 1000 :
+                             std::max(1u, frame_size * 1000 / sample_rate);
       continuous_audio = continuous;
 
       std::uint32_t frames;

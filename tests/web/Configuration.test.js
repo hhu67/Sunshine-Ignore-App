@@ -76,6 +76,15 @@ describe('package update defaults', () => {
     wrapper.unmount()
   })
 
+  it('serializes saved audio exclusions even when the audio tab is not open', async () => {
+    const { wrapper, save } = await mountConfig({
+      platform: 'windows',
+      audio_exclude_exe: String.raw` C:\Apps\My App.exe ; MY APP.EXE, /bin/obs64.exe ;`,
+    })
+    expect(await save()).toEqual({ audio_exclude_exe: 'My App.exe, obs64.exe' })
+    wrapper.unmount()
+  })
+
   it.each([
     ['windows', ['winget']],
     ['macos', ['homebrew']],

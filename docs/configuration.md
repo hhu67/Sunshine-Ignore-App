@@ -1172,6 +1172,36 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### audio_exclude_exe
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            On Windows 11, exclude one running executable and its child processes from streamed audio.
+            A filename such as <code>discord.exe</code> is sufficient. You may also supply paths or a
+            comma- or semicolon-separated list. Only filenames are compared; surrounding whitespace
+            and case-insensitive duplicates are ignored. Spaces within filenames are preserved.
+            At capture start, Sunshine checks the list in order and selects the first running match.
+            WASAPI excludes only that process tree, even if several listed applications are running.
+            Restart capture to select a new PID after an application restarts.
+            Process loopback captures sound across all output devices, not just [audio_sink](#audio_sink).
+            If no process matches or loopback initialization fails, Sunshine logs a warning and streams
+            the selected endpoint without exclusion.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">Empty (capture the selected endpoint).</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            audio_exclude_exe = discord.exe, spotify.exe, obs64.exe
+            @endcode</td>
+    </tr>
+</table>
+
 ### stream_audio
 
 <table>

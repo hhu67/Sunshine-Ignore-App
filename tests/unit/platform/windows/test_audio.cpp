@@ -25,6 +25,8 @@
   #include "src/platform/common.h"
 
 namespace platf::audio {
+  std::vector<std::wstring> audio_exclude_names(const std::wstring &list);
+  std::optional<std::pair<DWORD, std::wstring>> find_audio_process(const std::vector<std::wstring> &names);
   std::optional<audio_sink_map_t> enumerate_sinks(IMMDeviceEnumerator &enumerator);
 }  // namespace platf::audio
 
@@ -259,6 +261,23 @@ namespace {
     std::wstring last_requested_id;
   };
 }  // namespace
+
+TEST(WindowsAudioTest, NormalizesAudioExclusionPathsAndKeepsFirstSpelling) {
+  EXPECT_EQ(platf::audio::audio_exclude_names(L" , C:\\A\\My App.exe ; /bin/Other.exe, MY APP.EXE; /tmp/ ;"), (std::vector<std::wstring> {L"My App.exe", L"Other.exe"}));
+  EXPECT_TRUE(platf::audio::audio_exclude_names(L", \t;").empty());
+}
+
+TEST(WindowsAudioTest, FindsRunningExecutableAfterMissingCandidate) {
+  std::array<wchar_t, 32768> path {};
+  ASSERT_GT(GetModuleFileNameW(nullptr, path.data(), path.size()), 0u);
+  std::wstring basename = std::wstring(path.data()).substr(std::wstring(path.data()).find_last_of(L'\\') + 1);
+  ASSERT_NE(CharUpperBuffW(basename.data(), basename.size()), 0u);
+  auto match = platf::audio::find_audio_process({L"?:missing", basename});
+  ASSERT_TRUE(match.has_value());
+  EXPECT_NE(match->first, 0u);
+  EXPECT_EQ(match->second, basename);
+  EXPECT_FALSE(platf::audio::find_audio_process({L"?:missing"}));
+}
 
 TEST(WindowsAudioTest, PreservesVirtualSpeakerFormatPreferenceAndChannelMasks) {
   constexpr DWORD stereo_mask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;

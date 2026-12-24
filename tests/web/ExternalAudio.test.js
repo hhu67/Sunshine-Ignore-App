@@ -47,6 +47,31 @@ describe('audio sink menus', () => {
     return wrapper.get('#' + id + '_manual')
   }
 
+  it('adds normalized names in order and lets the user remove or clear them on Windows', async () => {
+    discover({})
+    const { wrapper, config } = mountAudioVideo('windows', { audio_exclude_exe: 'My App.exe' })
+    const input = wrapper.get('#audio_exclude_exe')
+    const field = input.element.closest('.mb-3')
+    const buttons = () => wrapper.findAll('button').filter(button => field.contains(button.element))
+    input.element.value = String.raw` C:\Apps\Discord.exe; /bin/my app.EXE , ; Spotify.exe `
+    await input.trigger('input')
+    await buttons()[0].trigger('click')
+    expect(config.audio_exclude_exe).toBe('My App.exe, Discord.exe, Spotify.exe')
+    expect(input.element.value).toBe('')
+    await wrapper.get('li .btn-close').trigger('click')
+    expect(config.audio_exclude_exe).toBe('Discord.exe, Spotify.exe')
+    input.element.value = 'obs64.exe'
+    await input.trigger('input')
+    await input.trigger('keydown.enter')
+    expect(config.audio_exclude_exe).toBe('Discord.exe, Spotify.exe, obs64.exe')
+    await buttons()[1].trigger('click')
+    expect(config.audio_exclude_exe).toBe('')
+    expect(field.querySelector('li')).toBeNull()
+    await wrapper.setProps({ platform: 'linux' })
+    expect(wrapper.find('#audio_exclude_exe').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('shares one discovery request and saves the two Windows device IDs independently', async () => {
     discover({ '{speaker}': 'Speakers', '{steam}': 'Steam Streaming Speakers' })
     const { wrapper, config } = mountAudioVideo('windows')
@@ -195,6 +220,7 @@ describe('externally managed audio configuration', () => {
     expect(wrapper.findAll('select, input').map(field => field.attributes('id'))).toEqual([
       'audio_sink',
       'virtual_sink',
+      'audio_exclude_exe',
       'install_steam_audio_drivers',
       'stream_audio',
       'external_audio',

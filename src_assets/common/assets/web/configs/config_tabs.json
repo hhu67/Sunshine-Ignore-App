@@ -45,6 +45,7 @@
     "options": {
       "audio_sink": "",
       "virtual_sink": "",
+      "audio_exclude_exe": "",
       "stream_audio": "enabled",
       "install_steam_audio_drivers": "enabled",
       "external_audio": "disabled",

@@ -144,6 +144,7 @@
   import Navbar from './Navbar.vue'
   import { apiFetch } from './fetch_utils'
   import configTabs from './configs/config_tabs.json'
+  import { audioExcludeNames } from './configs/audioExclude'
   import General from './configs/tabs/General.vue'
   import Inputs from './configs/tabs/Inputs.vue'
   import Network from './configs/tabs/Network.vue'
@@ -357,6 +358,9 @@
 
         // create a temp copy of this.config to use for the post request
         let config = this.serialize();
+        if (typeof config.audio_exclude_exe === 'string') {
+          config.audio_exclude_exe = audioExcludeNames(config.audio_exclude_exe).join(', ');
+        }
 
         // delete default values from this.config
         this.tabs.forEach(tab => {

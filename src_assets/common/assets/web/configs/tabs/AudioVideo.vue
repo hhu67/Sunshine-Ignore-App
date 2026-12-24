@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import {$tp} from '../../platform-i18n'
 import PlatformLayout from '../../PlatformLayout.vue'
+import { audioExcludeNames } from '../audioExclude'
 import AdapterNameSelector from './audiovideo/AdapterNameSelector.vue'
 import AudioSinkSelector from './audiovideo/AudioSinkSelector.vue'
 import DisplayOutputSelector from './audiovideo/DisplayOutputSelector.vue'
@@ -15,6 +16,19 @@ const props = defineProps({
 })
 
 const config = ref(props.config)
+const draftExe = ref('')
+const excludedNames = computed(() => audioExcludeNames(config.value.audio_exclude_exe))
+
+function addExe() {
+  config.value.audio_exclude_exe = audioExcludeNames([...excludedNames.value, draftExe.value].join(',')).join(', ')
+  draftExe.value = ''
+}
+
+function clearExes() {
+  config.value.audio_exclude_exe = ''
+  draftExe.value = ''
+}
+
 const sinks = ref(null)
 const devices = computed(() => {
   if (!sinks.value) return null
@@ -89,6 +103,25 @@ onMounted(async () => {
               :placeholder="$t('config.virtual_sink_placeholder')"
           />
           <div class="form-text">{{ $t('config.virtual_sink_desc') }}</div>
+        </div>
+
+        <div class="mb-3">
+          <label for="audio_exclude_exe" class="form-label">{{ $t('config.audio_exclude_exe') }}</label>
+          <div class="input-group">
+            <input id="audio_exclude_exe" v-model="draftExe" type="text" class="form-control"
+                   placeholder="discord.exe" aria-describedby="audio_exclude_exe_desc"
+                   @keydown.enter.prevent="addExe" @change="addExe">
+            <button type="button" class="btn btn-outline-secondary" @click="addExe">{{ $t('config.add') }}</button>
+            <button type="button" class="btn btn-outline-secondary" @click="clearExes">{{ $t('config.audio_exclude_clear') }}</button>
+          </div>
+          <ol v-if="excludedNames.length" class="mt-2 mb-0">
+            <li v-for="name in excludedNames" :key="name">
+              {{ name }}
+              <button type="button" class="btn-close" :aria-label="$t('config.audio_exclude_remove', { name })"
+                      @click="config.audio_exclude_exe = excludedNames.filter(item => item !== name).join(', ')"></button>
+            </li>
+          </ol>
+          <div id="audio_exclude_exe_desc" class="form-text">{{ $t('config.audio_exclude_exe_desc') }}</div>
         </div>
 
         <!-- Install Steam Audio Drivers -->
