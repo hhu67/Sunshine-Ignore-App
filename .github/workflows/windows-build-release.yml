@@ -31,16 +31,41 @@ jobs:
           ref: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.ref }}
           submodules: recursive
 
-      - name: Build Sunshine (replace with ci-windows.yml steps)
-        shell: pwsh
-        run: |
-          Write-Host "Paste MSVC/CMake/Ninja build and packaging steps from .github/workflows/ci-windows.yml here."
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          "placeholder" | Out-File dist/sunshine-windows-check.txt
+      - name: Setup MSYS2 UCRT64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: ucrt64
+          update: true
+          install: >- 
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-cppwinrt
+            mingw-w64-ucrt-x86_64-curl-winssl
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-miniupnpc
+            mingw-w64-ucrt-x86_64-nlohmann-json
+            mingw-w64-ucrt-x86_64-onevpl
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-opus
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-qt6-static
+            mingw-w64-ucrt-x86_64-MinHook
 
-      - name: Pack artifact
+      - name: Configure and build Sunshine
+        shell: msys2 {0}
+        run: |
+          set -e
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build
+
+      - name: Collect build outputs
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Get-ChildItem -Path build -Recurse -Include sunshine.exe,*.dll | Copy-Item -Destination dist -Force
+          if (Test-Path 'src_assets/common/assets') {
+            Copy-Item -Path 'src_assets/common/assets' -Destination 'dist/assets' -Recurse -Force
+          }
           Compress-Archive -Path dist/* -DestinationPath sunshine-windows-x64.zip -Force
 
       - name: Upload build artifact
