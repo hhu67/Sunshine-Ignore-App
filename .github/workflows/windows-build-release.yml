@@ -1,0 +1,37 @@
+name: Windows Build & Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach artifact to (optional)"
+        required: false
+        type: string
+  release:
+    types:
+      - published
+      - prereleased
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Check CMake & MSVC availability
+        shell: pwsh
+        run: |
+          Get-Command cmake, ninja, cl -ErrorAction SilentlyContinue
+          Write-Host "Inspect ci-windows.yml for exact Sunshine build flags before enabling full build."
+
+      - name: Upload placeholder check
+        uses: actions/upload-artifact@v4
+        with:
+          name: sunshine-windows-check
+          path: .github/workflows/windows-build-release.yml
